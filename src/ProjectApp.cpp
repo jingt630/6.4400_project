@@ -55,14 +55,53 @@ void ProjectApp::DrawGUI() {
   if (ImGui::RadioButton("Facing right", !figure_->IsFacingCamera())) {
     figure_->SetFacingCamera(false);
   }
+  if (ImGui::Button("Reset to T-pose")) {
+    figure_->ResetToTPose();
+  }
   ImGui::Separator();
+  ImGui::TextWrapped(
+      "Hold 1, 2, 3, or 4 and click. Each limb only swings toward you "
+      "and away from you. Twist and sideways axes stay at 0, so the "
+      "arms and legs cannot crumple out from under the body.");
+  if (!figure_->GetSolveStatus().empty()) {
+    ImGui::TextWrapped("%s", figure_->GetSolveStatus().c_str());
+  }
+  int held = figure_->HeldLimbNumber();
+  const float kToDeg = 180.f / kPi;
   for (size_t i = 0; i < figure_->GetControlCount(); i++) {
+    const char* section = figure_->GetControlSection(i);
+    if (section != nullptr) {
+      ImGui::Separator();
+      bool active = held != 0 && section[0] == static_cast<char>('0' + held);
+      if (active) {
+        ImGui::TextColored(ImVec4(1.f, 0.85f, 0.2f, 1.f), "%s", section);
+      } else {
+        ImGui::Text("%s", section);
+      }
+    }
+    const char* hierarchy = figure_->GetControlHierarchy(i);
+    if (hierarchy != nullptr) {
+      ImGui::TextDisabled("%s", hierarchy);
+    }
     ImGui::Text("%s", figure_->GetControlName(i).c_str());
     ImGui::PushID(static_cast<int>(i));
-    StickFigureNode::EulerAngle& angle = figure_->GetControlAngle(i);
-    modified |= ImGui::SliderAngle("x", &angle.rx, -180.f, 180.f);
-    modified |= ImGui::SliderAngle("y", &angle.ry, -180.f, 180.f);
-    modified |= ImGui::SliderAngle("z", &angle.rz, -180.f, 180.f);
+    EulerAngle& angle = figure_->GetControlAngle(i);
+    const AngleLimit& limit = figure_->GetControlLimit(i);
+    float* values[3] = {&angle.rx, &angle.ry, &angle.rz};
+    float lows[3] = {limit.rx_min, limit.ry_min, limit.rz_min};
+    float highs[3] = {limit.rx_max, limit.ry_max, limit.rz_max};
+    for (int axis = 0; axis < 3; ++axis) {
+      // A pinned axis has no range. The solver is clamped to the same
+      // range, so it cannot move that axis either.
+      if (highs[axis] - lows[axis] < 1e-4f) {
+        ImGui::TextDisabled("%s   fixed at 0",
+                            figure_->GetControlAxisLabel(i, axis));
+        continue;
+      }
+      modified |= ImGui::SliderAngle(figure_->GetControlAxisLabel(i, axis),
+                                     values[axis], lows[axis] * kToDeg,
+                                     highs[axis] * kToDeg);
+    }
     ImGui::PopID();
   }
   ImGui::End();

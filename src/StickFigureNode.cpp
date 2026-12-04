@@ -3,10 +3,12 @@
 #include <cmath>
 
 #include "gloo/Material.hpp"
+#include "gloo/InputManager.hpp"
 #include "gloo/components/MaterialComponent.hpp"
 #include "gloo/components/RenderingComponent.hpp"
 #include "gloo/components/ShadingComponent.hpp"
 #include "gloo/debug/PrimitiveFactory.hpp"
+#include "gloo/external.hpp"
 #include "gloo/shaders/PhongShader.hpp"
 #include "gloo/utils.hpp"
 
@@ -18,13 +20,55 @@ const float kJointRadius = 15.f;
 const float kBoneRadius = 7.f;
 const float kHeadScale = 1.9f;
 
-glm::vec3 MirrorX(const glm::vec3& v) {
-  return glm::vec3(-v.x, v.y, v.z);
+float Rad(float degrees) {
+  return degrees * kPi / 180.f;
+}
+
+AngleLimit Limits(float rx_min, float rx_max, float ry_min, float ry_max,
+                  float rz_min, float rz_max) {
+  return {Rad(rx_min), Rad(rx_max), Rad(ry_min), Rad(ry_max), Rad(rz_min),
+          Rad(rz_max)};
+}
+
+// Every bone hangs in the yz plane and the character faces +Z, toward the
+// camera. The only free axis is x, which swings that bone toward the
+// camera (negative) or away from it (positive). y and z are pinned at 0
+// so a limb cannot twist or step out sideways. That keeps both feet and
+// both hands under the body, which is the pose a later gravity pass can
+// balance.
+
+// Arms hang down, same as the legs, so both shoulders share this range.
+// Forward swing (toward the camera) is negative, backswing is positive.
+AngleLimit ShoulderLimits() {
+  return Limits(-160.f, 50.f, 0.f, 0.f, 0.f, 0.f);
+}
+// Elbow flexion folds the forearm toward the camera.
+AngleLimit ElbowLimits() {
+  return Limits(-150.f, 10.f, 0.f, 0.f, 0.f, 0.f);
+}
+// Flexion 120° toward the camera, extension 30° back. No twist, no splay.
+AngleLimit HipLimits() {
+  return Limits(-120.f, 30.f, 0.f, 0.f, 0.f, 0.f);
+}
+// The knee only kicks. Positive folds the shin away from the camera.
+AngleLimit KneeLimits() {
+  return Limits(0.f, 140.f, 0.f, 0.f, 0.f, 0.f);
+}
+// The trunk stays square to the camera. Only a small lean toward or away
+// from the camera is free. The facing switch is applied on top of this.
+AngleLimit PelvisLimits() {
+  return Limits(-20.f, 20.f, 0.f, 0.f, 0.f, 0.f);
+}
+AngleLimit TorsoLimits() {
+  return Limits(-25.f, 60.f, 0.f, 0.f, 0.f, 0.f);
+}
+AngleLimit NeckLimits() {
+  return Limits(-60.f, 50.f, 0.f, 0.f, 0.f, 0.f);
 }
 }  // namespace
 
 StickFigureNode::StickFigureNode(float ground_y, float x)
-    : SceneNode(), facing_camera_(true) {
+    : SceneNode(), facing_camera_(true), solve_status_() {
   const float kSpine = 125.f;
   const float kNeck = 42.f;
   const float kHead = 34.f;
@@ -34,61 +78,122 @@ StickFigureNode::StickFigureNode(float ground_y, float x)
   const float kUpperLeg = 130.f;
   const float kShin = 120.f;
 
-  // Straight T: each arm is one horizontal line, shoulder to hand.
-  glm::vec3 shoulder(-kShoulder, 0.f, 0.f);
-  glm::vec3 upper_arm(-kUpperArm, 0.f, 0.f);
-  glm::vec3 forearm(-kForearm, 0.f, 0.f);
-  glm::vec3 hip(-32.f, -8.f, 0.f);
+  // Standing, facing the camera. Every joint sits at z = 0, and the
+  // shoulders and hips sit at y = 0 so the arms and legs drop straight
+  // down instead of starting out to the side.
+  glm::vec3 upper_arm(0.f, -kUpperArm, 0.f);
+  glm::vec3 forearm(0.f, -kForearm, 0.f);
+  glm::vec3 left_shoulder(kShoulder, 0.f, 0.f);
+  glm::vec3 right_shoulder(-kShoulder, 0.f, 0.f);
+  glm::vec3 left_hip(32.f, 0.f, 0.f);
+  glm::vec3 right_hip(-32.f, 0.f, 0.f);
   glm::vec3 thigh(0.f, -kUpperLeg, 0.f);
   glm::vec3 shin(0.f, -kShin, 0.f);
 
   // Foot sphere sits on the platform instead of sinking through it.
-  float leg_drop = hip.y + thigh.y + shin.y;
+  float leg_drop = left_hip.y + thigh.y + shin.y;
   glm::vec3 pelvis(x, ground_y + kJointRadius - leg_drop, 0.f);
 
-  AddJoint("Pelvis", -1, pelvis, true);
-  AddJoint("Torso", 0, glm::vec3(0.f, kSpine, 0.f), true);
-  AddJoint("Neck", 1, glm::vec3(0.f, kNeck, 0.f), true);
-  AddJoint("Head", 2, glm::vec3(0.f, kHead, 0.f), false);
+  // Character's left side is +X (screen right when facing the camera).
+  // Character's right side is -X.
+  AddJoint("Pelvis", -1, pelvis, true, PelvisLimits());
+  AddJoint("Torso", 0, glm::vec3(0.f, kSpine, 0.f), true, TorsoLimits());
+  AddJoint("Neck", 1, glm::vec3(0.f, kNeck, 0.f), true, NeckLimits());
+  AddJoint("Head", 2, glm::vec3(0.f, kHead, 0.f), false, Limits(0, 0, 0, 0, 0, 0));
 
-  AddJoint("Left arm", 1, shoulder, true);
-  AddJoint("Left elbow", 4, upper_arm, true);
-  AddJoint("Left hand", 5, forearm, false);
+  AddJoint("Left shoulder", 1, left_shoulder, true, ShoulderLimits());
+  AddJoint("Left elbow", 4, upper_arm, true, ElbowLimits());
+  AddJoint("Left hand", 5, forearm, false, Limits(0, 0, 0, 0, 0, 0));
 
-  AddJoint("Right arm", 1, MirrorX(shoulder), true);
-  AddJoint("Right elbow", 7, MirrorX(upper_arm), true);
-  AddJoint("Right hand", 8, MirrorX(forearm), false);
+  AddJoint("Right shoulder", 1, right_shoulder, true, ShoulderLimits());
+  AddJoint("Right elbow", 7, upper_arm, true, ElbowLimits());
+  AddJoint("Right hand", 8, forearm, false, Limits(0, 0, 0, 0, 0, 0));
 
-  AddJoint("Left leg", 0, hip, true);
-  AddJoint("Left knee", 10, thigh, true);
-  AddJoint("Left foot", 11, shin, false);
+  AddJoint("Left hip", 0, left_hip, true, HipLimits());
+  AddJoint("Left knee", 10, thigh, true, KneeLimits());
+  AddJoint("Left foot", 11, shin, false, Limits(0, 0, 0, 0, 0, 0));
 
-  AddJoint("Right leg", 0, MirrorX(hip), true);
-  AddJoint("Right knee", 13, MirrorX(thigh), true);
-  AddJoint("Right foot", 14, MirrorX(shin), false);
+  AddJoint("Right hip", 0, right_hip, true, HipLimits());
+  AddJoint("Right knee", 13, thigh, true, KneeLimits());
+  AddJoint("Right foot", 14, shin, false, Limits(0, 0, 0, 0, 0, 0));
+
+  ShowControl("Left shoulder", "1  Left arm",
+              "Torso > Left shoulder > Left elbow > Left hand");
+  ShowControl("Left elbow", nullptr, nullptr);
+  ShowControl("Right shoulder", "2  Right arm",
+              "Torso > Right shoulder > Right elbow > Right hand");
+  ShowControl("Right elbow", nullptr, nullptr);
+  ShowControl("Left hip", "3  Left leg",
+              "Pelvis > Left hip > Left knee > Left foot");
+  ShowControl("Left knee", nullptr, nullptr);
+  ShowControl("Right hip", "4  Right leg",
+              "Pelvis > Right hip > Right knee > Right foot");
+  ShowControl("Right knee", nullptr, nullptr);
+  ShowControl("Pelvis", "Body", "Pelvis");
+  ShowControl("Torso", nullptr, "Pelvis > Torso");
+  ShowControl("Neck", nullptr, "Torso > Neck > Head");
+
+  NameAxes("Left shoulder", "x swing", "y twist", "z side");
+  NameAxes("Right shoulder", "x swing", "y twist", "z side");
+  NameAxes("Left elbow", "x bend", "y twist", "z side");
+  NameAxes("Right elbow", "x bend", "y twist", "z side");
+  NameAxes("Left hip", "x kick", "y twist", "z side");
+  NameAxes("Right hip", "x kick", "y twist", "z side");
+  NameAxes("Left knee", "x kick", "y twist", "z side");
+  NameAxes("Right knee", "x kick", "y twist", "z side");
+  NameAxes("Pelvis", "x tilt", "y turn", "z lean");
+  NameAxes("Torso", "x bend", "y turn", "z lean");
+  NameAxes("Neck", "x nod", "y turn", "z tilt");
 
   AddVisuals();
   ApplyAngles();
 }
 
 void StickFigureNode::AddJoint(const std::string& name, int parent,
-                               const glm::vec3& offset, bool control) {
+                               const glm::vec3& offset, bool control,
+                               const AngleLimit& limit) {
   auto node = make_unique<SceneNode>();
   node->GetTransform().SetPosition(offset);
   Joint joint;
   joint.name = name;
   joint.node = node.get();
   joint.angle = {0.f, 0.f, 0.f};
+  joint.limit = limit;
+  joint.section = nullptr;
+  joint.hierarchy = nullptr;
+  joint.axis_label[0] = "x";
+  joint.axis_label[1] = "y";
+  joint.axis_label[2] = "z";
   joint.control = control;
   if (parent < 0) {
     AddChild(std::move(node));
   } else {
     joints_[parent].node->AddChild(std::move(node));
   }
-  if (control) {
-    controls_.push_back(joints_.size());
-  }
   joints_.push_back(joint);
+}
+
+void StickFigureNode::NameAxes(const char* name, const char* x, const char* y,
+                               const char* z) {
+  int index = FindJoint(name);
+  joints_[index].axis_label[0] = x;
+  joints_[index].axis_label[1] = y;
+  joints_[index].axis_label[2] = z;
+}
+
+void StickFigureNode::ShowControl(const char* name, const char* section,
+                                  const char* hierarchy) {
+  int index = FindJoint(name);
+  joints_[index].section = section;
+  joints_[index].hierarchy = hierarchy;
+  controls_.push_back(static_cast<size_t>(index));
+}
+
+int StickFigureNode::FindJoint(const std::string& name) const {
+  for (size_t i = 0; i < joints_.size(); ++i) {
+    if (joints_[i].name == name) return static_cast<int>(i);
+  }
+  return -1;
 }
 
 void StickFigureNode::AddVisuals() {
@@ -141,6 +246,17 @@ void StickFigureNode::AddVisuals() {
   }
 }
 
+void StickFigureNode::ResetToTPose() {
+  for (size_t i = 0; i < joints_.size(); ++i) {
+    joints_[i].angle.rx = 0.f;
+    joints_[i].angle.ry = 0.f;
+    joints_[i].angle.rz = 0.f;
+  }
+  facing_camera_ = true;
+  solve_status_.clear();
+  ApplyAngles();
+}
+
 void StickFigureNode::SetFacingCamera(bool facing_camera) {
   facing_camera_ = facing_camera;
   ApplyAngles();
@@ -152,9 +268,98 @@ void StickFigureNode::ApplyAngles() {
   float yaw = facing_camera_ ? 0.f : kPi * 0.5f;
   glm::quat turn = glm::angleAxis(yaw, glm::vec3(0.f, 1.f, 0.f));
   for (size_t i = 0; i < joints_.size(); i++) {
-    const EulerAngle& angle = joints_[i].angle;
+    EulerAngle& angle = joints_[i].angle;
+    const AngleLimit& limit = joints_[i].limit;
+    angle.rx = angle.rx < limit.rx_min ? limit.rx_min
+               : (angle.rx > limit.rx_max ? limit.rx_max : angle.rx);
+    angle.ry = angle.ry < limit.ry_min ? limit.ry_min
+               : (angle.ry > limit.ry_max ? limit.ry_max : angle.ry);
+    angle.rz = angle.rz < limit.rz_min ? limit.rz_min
+               : (angle.rz > limit.rz_max ? limit.rz_max : angle.rz);
     glm::quat bend(glm::vec3(angle.rx, angle.ry, angle.rz));
     joints_[i].node->GetTransform().SetRotation(i == 0 ? turn * bend : bend);
+  }
+}
+
+int StickFigureNode::HeldLimbNumber() const {
+  // 1 wins if several number keys are down together.
+  if (InputManager::GetInstance().IsKeyPressed('1')) return 1;
+  if (InputManager::GetInstance().IsKeyPressed('2')) return 2;
+  if (InputManager::GetInstance().IsKeyPressed('3')) return 3;
+  if (InputManager::GetInstance().IsKeyPressed('4')) return 4;
+  return 0;
+}
+
+void StickFigureNode::Update(double delta_time) {
+  UNUSED(delta_time);
+  int limb = HeldLimbNumber();
+  if (limb == 0 || !InputManager::GetInstance().IsLeftMousePressed()) return;
+  if (ImGui::GetIO().WantCaptureMouse) return;
+
+  GLFWwindow* window = glfwGetCurrentContext();
+  if (window == nullptr) return;
+  int width = 0;
+  int height = 0;
+  glfwGetWindowSize(window, &width, &height);
+  glm::dvec2 cursor = InputManager::GetInstance().GetCursorPosition();
+  // Orthographic view: one window pixel is one world unit, origin at the
+  // bottom-left. The click only supplies x and y.
+  glm::vec3 target(static_cast<float>(cursor.x),
+                   static_cast<float>(height) - static_cast<float>(cursor.y),
+                   0.f);
+  SolveHeldLimb(target);
+}
+
+void StickFigureNode::SolveHeldLimb(const glm::vec3& target_world) {
+  struct LimbIds {
+    const char* label;
+    const char* root;
+    const char* mid;
+    const char* end;
+    int hinge_axis;
+  };
+  const LimbIds limbs[] = {
+      {"Left arm", "Left shoulder", "Left elbow", "Left hand", 0},
+      {"Right arm", "Right shoulder", "Right elbow", "Right hand", 0},
+      {"Left leg", "Left hip", "Left knee", "Left foot", 0},
+      {"Right leg", "Right hip", "Right knee", "Right foot", 0},
+  };
+  const LimbIds& limb = limbs[HeldLimbNumber() - 1];
+  int root_index = FindJoint(limb.root);
+  int mid_index = FindJoint(limb.mid);
+  int end_index = FindJoint(limb.end);
+  Joint& root = joints_[root_index];
+  Joint& mid = joints_[mid_index];
+  Joint& end = joints_[end_index];
+
+  glm::mat3 parent_rotation(root.node->GetParentPtr()->GetTransform().GetLocalToWorldMatrix());
+  glm::vec3 root_world = root.node->GetTransform().GetWorldPosition();
+  // The cursor is only x,y. This limb's own depth supplies z.
+  ScreenTarget screen;
+  screen.parent_rotation = parent_rotation;
+  screen.root_world = root_world;
+  screen.x = target_world.x;
+  screen.y = target_world.y;
+
+  FabrikLimb chain;
+  chain.upper = mid.node->GetTransform().GetPosition();
+  chain.lower = end.node->GetTransform().GetPosition();
+  chain.root_limit = root.limit;
+  chain.mid_limit = mid.limit;
+  chain.hinge_axis = limb.hinge_axis;
+
+  FabrikResult solved = SolveFabrik(chain, root.angle, mid.angle, screen);
+  root.angle = solved.root;
+  mid.angle = solved.mid;
+  ApplyAngles();
+
+  int pixels = static_cast<int>(solved.error + 0.5f);
+  if (solved.reachable) {
+    solve_status_ = std::string(limb.label) + " reached the click";
+  } else {
+    solve_status_ = std::string(limb.label) +
+                    " cannot reach. Closest pose is " +
+                    std::to_string(pixels) + " px away";
   }
 }
 
@@ -162,7 +367,23 @@ const std::string& StickFigureNode::GetControlName(size_t index) const {
   return joints_[controls_[index]].name;
 }
 
-StickFigureNode::EulerAngle& StickFigureNode::GetControlAngle(size_t index) {
+const char* StickFigureNode::GetControlSection(size_t index) const {
+  return joints_[controls_[index]].section;
+}
+
+const char* StickFigureNode::GetControlHierarchy(size_t index) const {
+  return joints_[controls_[index]].hierarchy;
+}
+
+EulerAngle& StickFigureNode::GetControlAngle(size_t index) {
   return joints_[controls_[index]].angle;
+}
+
+const AngleLimit& StickFigureNode::GetControlLimit(size_t index) const {
+  return joints_[controls_[index]].limit;
+}
+
+const char* StickFigureNode::GetControlAxisLabel(size_t index, int axis) const {
+  return joints_[controls_[index]].axis_label[axis];
 }
 }  // namespace GLOO

@@ -6,13 +6,19 @@
 
 #include "gloo/SceneNode.hpp"
 
+#include "FabrikSolver.hpp"
+
 namespace GLOO {
 class StickFigureNode : public SceneNode {
  public:
   // Feet rest on ground_y. x is the pelvis position in window pixels.
+  // The character faces +Z, toward the camera.
   StickFigureNode(float ground_y, float x);
 
+  void Update(double delta_time) override;
   void ApplyAngles();
+  // Every local angle returns to 0, and the figure faces the camera.
+  void ResetToTPose();
   void SetFacingCamera(bool facing_camera);
   bool IsFacingCamera() const {
     return facing_camera_;
@@ -20,28 +26,45 @@ class StickFigureNode : public SceneNode {
   size_t GetControlCount() const {
     return controls_.size();
   }
-  struct EulerAngle {
-    float rx, ry, rz;
-  };
-
   const std::string& GetControlName(size_t index) const;
+  // Empty when this slider is not the first joint of a group.
+  const char* GetControlSection(size_t index) const;
+  const char* GetControlHierarchy(size_t index) const;
   EulerAngle& GetControlAngle(size_t index);
+  const AngleLimit& GetControlLimit(size_t index) const;
+  const char* GetControlAxisLabel(size_t index, int axis) const;
+  // 0 when no number key is held, otherwise 1, 2, 3, or 4.
+  int HeldLimbNumber() const;
+  const std::string& GetSolveStatus() const {
+    return solve_status_;
+  }
 
  private:
   struct Joint {
     std::string name;
     SceneNode* node;
     EulerAngle angle;
+    AngleLimit limit;
+    const char* section;
+    const char* hierarchy;
+    const char* axis_label[3];
     bool control;
   };
 
   void AddJoint(const std::string& name, int parent, const glm::vec3& offset,
-                bool control);
+                bool control, const AngleLimit& limit);
   void AddVisuals();
+  void ShowControl(const char* name, const char* section,
+                   const char* hierarchy);
+  void NameAxes(const char* name, const char* x, const char* y,
+                const char* z);
+  int FindJoint(const std::string& name) const;
+  void SolveHeldLimb(const glm::vec3& target_world);
 
   std::vector<Joint> joints_;
   std::vector<size_t> controls_;
   bool facing_camera_;
+  std::string solve_status_;
 };
 }  // namespace GLOO
 
