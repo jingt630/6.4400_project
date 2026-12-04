@@ -6,6 +6,7 @@
 #include "gloo/lights/DirectionalLight.hpp"
 #include "gloo/utils.hpp"
 
+#include "AxesNode.hpp"
 #include "OrthoCameraNode.hpp"
 #include "PlatformNode.hpp"
 #include "StickFigureNode.hpp"
@@ -37,6 +38,12 @@ void ProjectApp::SetupScene() {
   const float ground_y = 160.f;
   root.AddChild(make_unique<PlatformNode>(ground_y));
 
+  // Press A to show the world axes. +X is red, +Y is green, +Z is blue
+  // and points at the camera.
+  auto axes = make_unique<AxesNode>('A');
+  axes->GetTransform().SetPosition(glm::vec3(640.f, 460.f, 0.f));
+  root.AddChild(std::move(axes));
+
   auto figure = make_unique<StickFigureNode>(ground_y, 880.f);
   figure_ = figure.get();
   root.AddChild(std::move(figure));
@@ -58,31 +65,13 @@ void ProjectApp::DrawGUI() {
   if (ImGui::Button("Reset to T-pose")) {
     figure_->ResetToTPose();
   }
-  ImGui::Separator();
-  ImGui::TextWrapped(
-      "Hold 1, 2, 3, or 4 and click. Each limb only swings toward you "
-      "and away from you. Twist and sideways axes stay at 0, so the "
-      "arms and legs cannot crumple out from under the body.");
   if (!figure_->GetSolveStatus().empty()) {
+    ImGui::Separator();
     ImGui::TextWrapped("%s", figure_->GetSolveStatus().c_str());
   }
-  int held = figure_->HeldLimbNumber();
   const float kToDeg = 180.f / kPi;
   for (size_t i = 0; i < figure_->GetControlCount(); i++) {
-    const char* section = figure_->GetControlSection(i);
-    if (section != nullptr) {
-      ImGui::Separator();
-      bool active = held != 0 && section[0] == static_cast<char>('0' + held);
-      if (active) {
-        ImGui::TextColored(ImVec4(1.f, 0.85f, 0.2f, 1.f), "%s", section);
-      } else {
-        ImGui::Text("%s", section);
-      }
-    }
-    const char* hierarchy = figure_->GetControlHierarchy(i);
-    if (hierarchy != nullptr) {
-      ImGui::TextDisabled("%s", hierarchy);
-    }
+    ImGui::Separator();
     ImGui::Text("%s", figure_->GetControlName(i).c_str());
     ImGui::PushID(static_cast<int>(i));
     EulerAngle& angle = figure_->GetControlAngle(i);
@@ -91,13 +80,7 @@ void ProjectApp::DrawGUI() {
     float lows[3] = {limit.rx_min, limit.ry_min, limit.rz_min};
     float highs[3] = {limit.rx_max, limit.ry_max, limit.rz_max};
     for (int axis = 0; axis < 3; ++axis) {
-      // A pinned axis has no range. The solver is clamped to the same
-      // range, so it cannot move that axis either.
-      if (highs[axis] - lows[axis] < 1e-4f) {
-        ImGui::TextDisabled("%s   fixed at 0",
-                            figure_->GetControlAxisLabel(i, axis));
-        continue;
-      }
+      if (highs[axis] - lows[axis] < 1e-4f) continue;
       modified |= ImGui::SliderAngle(figure_->GetControlAxisLabel(i, axis),
                                      values[axis], lows[axis] * kToDeg,
                                      highs[axis] * kToDeg);

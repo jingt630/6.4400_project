@@ -54,10 +54,10 @@ AngleLimit HipLimits() {
 AngleLimit KneeLimits() {
   return Limits(0.f, 140.f, 0.f, 0.f, 0.f, 0.f);
 }
-// The trunk stays square to the camera. Only a small lean toward or away
-// from the camera is free. The facing switch is applied on top of this.
+// Pelvis keeps all three axes: tilt toward the camera, turn left and
+// right, and lean sideways. The facing switch is applied on top of this.
 AngleLimit PelvisLimits() {
-  return Limits(-20.f, 20.f, 0.f, 0.f, 0.f, 0.f);
+  return Limits(-20.f, 20.f, -40.f, 40.f, -15.f, 15.f);
 }
 AngleLimit TorsoLimits() {
   return Limits(-25.f, 60.f, 0.f, 0.f, 0.f, 0.f);
