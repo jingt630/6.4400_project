@@ -1,11 +1,11 @@
 # 6.4400_project
 
-Blank GLOO window. The scene is empty on purpose.
+2D stick figure on a platform. The camera looks straight at the z = 0 plane, and one window pixel is one world unit (origin at the bottom-left). Joint angles are in the Control Panel. Bone lengths stay fixed.
 
 ```bash
 mkdir -p build
 cd build
-cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 ..
+cmake ..
 make -j
 ./project
 ```

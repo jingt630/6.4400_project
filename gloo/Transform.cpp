@@ -1,7 +1,6 @@
 #include "Transform.hpp"
 
 #include <memory>
-#include <stdexcept>
 
 #include <glm/gtx/matrix_decompose.hpp>
 
@@ -78,13 +77,18 @@ glm::mat4 Transform::GetLocalToParentMatrix() const {
 }
 
 glm::mat4 Transform::GetLocalToAncestorMatrix(SceneNode* ancestor) const {
-  // TODO: optionally implement this method which can become useful in SSD.
-  throw std::logic_error("Unimplemented!");
+  glm::mat4 local_to_ancestor = local_transform_mat_;
+  const SceneNode* parent = node_.GetParentPtr();
+  while (parent != ancestor) {
+    local_to_ancestor =
+        parent->GetTransform().GetLocalToParentMatrix() * local_to_ancestor;
+    parent = parent->GetParentPtr();
+  }
+  return local_to_ancestor;
 }
 
 glm::mat4 Transform::GetLocalToWorldMatrix() const {
-  // TODO: calculate local-to-world matrix.
-  return local_transform_mat_;
+  return GetLocalToAncestorMatrix(nullptr);
 }
 
 void Transform::UpdateLocalTransformMatrix() {

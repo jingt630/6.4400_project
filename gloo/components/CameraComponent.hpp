@@ -14,6 +14,14 @@ class CameraComponent : public ComponentBase {
   void SetAspectRatio(float aspect_ratio) {
     aspect_ratio_ = aspect_ratio;
   }
+  // Window pixels map onto this rectangle. y = 0 is the bottom of the window.
+  void SetOrthographic(float left, float right, float bottom, float top) {
+    orthographic_ = true;
+    ortho_left_ = left;
+    ortho_right_ = right;
+    ortho_bottom_ = bottom;
+    ortho_top_ = top;
+  }
   void SetViewMatrix(std::unique_ptr<glm::mat4> V) {
     V_ = std::move(V);
   }
@@ -23,6 +31,12 @@ class CameraComponent : public ComponentBase {
   float aspect_ratio_;
   float z_near_;
   float z_far_;
+
+  bool orthographic_;
+  float ortho_left_;
+  float ortho_right_;
+  float ortho_bottom_;
+  float ortho_top_;
 
   std::unique_ptr<glm::mat4> V_;
 };
