@@ -13,7 +13,7 @@
 
 namespace GLOO {
 ProjectApp::ProjectApp(const std::string& app_name, glm::ivec2 window_size)
-    : Application(app_name, window_size), figure_(nullptr) {
+    : Application(app_name, window_size), figure_(nullptr), platform_(nullptr) {
 }
 
 void ProjectApp::SetupScene() {
@@ -36,7 +36,9 @@ void ProjectApp::SetupScene() {
   root.AddChild(std::move(sun_light_node));
 
   const float ground_y = 160.f;
-  root.AddChild(make_unique<PlatformNode>(ground_y));
+  auto platform = make_unique<PlatformNode>(ground_y);
+  platform_ = platform.get();
+  root.AddChild(std::move(platform));
 
   // Press A to show the world axes. +X is red, +Y is green, +Z is blue
   // and points at the camera.
@@ -97,5 +99,8 @@ void ProjectApp::DrawGUI() {
   if (modified) {
     figure_->ApplyAngles();
   }
+
+  platform_->DrawRuler(figure_->GetRootX() - figure_->GetTravelDistance(),
+                       figure_->GetRootX());
 }
 }  // namespace GLOO

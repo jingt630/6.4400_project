@@ -49,6 +49,10 @@ class StickFigureNode : public SceneNode {
   const SolveReport& GetSolveReport() const {
     return solve_report_;
   }
+  // Horizontal travel of the root from where it was spawned, in pixels.
+  // Positive is to the right.
+  float GetTravelDistance() const;
+  float GetRootX() const;
 
  private:
   struct Joint {

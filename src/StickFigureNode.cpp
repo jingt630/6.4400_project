@@ -429,6 +429,14 @@ void StickFigureNode::SolveHeldLimb(const glm::vec3& target_world) {
   solve_report_.reachable = solve_report_.error <= 1.5f;
 }
 
+float StickFigureNode::GetRootX() const {
+  return joints_[FindJoint("Root")].node->GetTransform().GetPosition().x;
+}
+
+float StickFigureNode::GetTravelDistance() const {
+  return GetRootX() - root_spawn_.x;
+}
+
 const std::string& StickFigureNode::GetControlName(size_t index) const {
   return joints_[controls_[index]].name;
 }

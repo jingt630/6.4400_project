@@ -4,6 +4,7 @@
 #include "gloo/Application.hpp"
 
 namespace GLOO {
+class PlatformNode;
 class StickFigureNode;
 
 class ProjectApp : public Application {
@@ -16,6 +17,7 @@ class ProjectApp : public Application {
 
  private:
   StickFigureNode* figure_;
+  PlatformNode* platform_;
 };
 }  // namespace GLOO
 
