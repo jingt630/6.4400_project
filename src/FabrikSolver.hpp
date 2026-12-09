@@ -37,6 +37,9 @@ struct FabrikResult {
   // Distance, in world pixels, between the end joint and the click on screen.
   float error;
   bool reachable;
+  // Forward/backward passes run before the chain was within tolerance,
+  // or the full budget when it never got there.
+  int iterations;
 };
 
 // The click supplies x and y. Depth is the limb root's own z, so the solver

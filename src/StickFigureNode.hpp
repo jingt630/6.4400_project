@@ -35,8 +35,19 @@ class StickFigureNode : public SceneNode {
   const char* GetControlAxisLabel(size_t index, int axis) const;
   // 0 when no number key is held, otherwise 1, 2, 3, or 4.
   int HeldLimbNumber() const;
-  const std::string& GetSolveStatus() const {
-    return solve_status_;
+  // Filled after a click solve. valid is false until the first one.
+  struct SolveReport {
+    bool valid;
+    std::string limb;
+    float click_x;
+    float click_y;
+    float error;
+    int iterations;
+    double milliseconds;
+    bool reachable;
+  };
+  const SolveReport& GetSolveReport() const {
+    return solve_report_;
   }
 
  private:
@@ -60,11 +71,17 @@ class StickFigureNode : public SceneNode {
                 const char* z);
   int FindJoint(const std::string& name) const;
   void SolveHeldLimb(const glm::vec3& target_world);
+  void ApplyGravity(float dt);
+  // How far the lowest foot bottom sits above ground_y_. Negative if sunk.
+  float FootClearance() const;
 
   std::vector<Joint> joints_;
   std::vector<size_t> controls_;
   bool facing_camera_;
-  std::string solve_status_;
+  SolveReport solve_report_;
+  float ground_y_;
+  float velocity_y_;
+  glm::vec3 root_spawn_;
 };
 }  // namespace GLOO
 

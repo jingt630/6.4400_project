@@ -65,9 +65,14 @@ void ProjectApp::DrawGUI() {
   if (ImGui::Button("Reset to T-pose")) {
     figure_->ResetToTPose();
   }
-  if (!figure_->GetSolveStatus().empty()) {
+  const StickFigureNode::SolveReport& solved = figure_->GetSolveReport();
+  if (solved.valid) {
     ImGui::Separator();
-    ImGui::TextWrapped("%s", figure_->GetSolveStatus().c_str());
+    ImGui::Text("Limb  %s", solved.limb.c_str());
+    ImGui::Text("Click  (%.0f, %.0f)", solved.click_x, solved.click_y);
+    ImGui::Text("End error  %.2f px", solved.error);
+    ImGui::Text("Iterations  %d", solved.iterations);
+    ImGui::Text("Time  %.3f ms", solved.milliseconds);
   }
   const float kToDeg = 180.f / kPi;
   for (size_t i = 0; i < figure_->GetControlCount(); i++) {

@@ -247,6 +247,7 @@ FabrikResult SolveFabrik(const FabrikLimb& limb, const EulerAngle& root_angle,
   best.mid = mid;
   best.error = ScreenError(limb, root, mid, screen);
   best.reachable = best.error <= kReachTolerance;
+  best.iterations = 0;
 
   auto consider = [&](EulerAngle candidate_root, EulerAngle candidate_mid) {
     ClampAngle(candidate_root, limb.root_limit);
@@ -265,7 +266,9 @@ FabrikResult SolveFabrik(const FabrikLimb& limb, const EulerAngle& root_angle,
   glm::vec3 elbow = Quat(root) * limb.upper;
   glm::vec3 hand = BoneEnd(root, mid, limb.upper, limb.lower);
 
+  int iterations_used = 0;
   for (int iteration = 0; iteration < kIterations; ++iteration) {
+    iterations_used = iteration + 1;
     // Forward reaching: put the hand on the target, then pull the elbow
     // along so the forearm keeps its length.
     hand = target;
@@ -310,6 +313,7 @@ FabrikResult SolveFabrik(const FabrikLimb& limb, const EulerAngle& root_angle,
   }
 
   best.reachable = best.error <= kReachTolerance;
+  best.iterations = iterations_used;
   return best;
 }
 

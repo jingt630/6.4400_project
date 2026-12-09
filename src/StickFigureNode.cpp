@@ -1,5 +1,7 @@
 #include "StickFigureNode.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 
 #include "gloo/Material.hpp"
@@ -68,7 +70,11 @@ AngleLimit NeckLimits() {
 }  // namespace
 
 StickFigureNode::StickFigureNode(float ground_y, float x)
-    : SceneNode(), facing_camera_(true), solve_status_() {
+    : SceneNode(),
+      facing_camera_(true),
+      solve_report_(),
+      ground_y_(ground_y),
+      velocity_y_(0.f) {
   const float kSpine = 125.f;
   const float kNeck = 42.f;
   const float kHead = 34.f;
@@ -90,32 +96,39 @@ StickFigureNode::StickFigureNode(float ground_y, float x)
   glm::vec3 thigh(0.f, -kUpperLeg, 0.f);
   glm::vec3 shin(0.f, -kShin, 0.f);
 
-  // Foot sphere sits on the platform instead of sinking through it.
-  float leg_drop = left_hip.y + thigh.y + shin.y;
-  glm::vec3 pelvis(x, ground_y + kJointRadius - leg_drop, 0.f);
+  // The root only translates. The visible pelvis hangs a little below
+  // it, and that is the joint the sliders rotate. Feet are spawned above
+  // the platform so gravity can drop them onto it.
+  const float kPelvisBelow = 36.f;
+  const float kSpawnHeight = 240.f;
+  float leg_drop = -kPelvisBelow + thigh.y + shin.y;
+  root_spawn_ =
+      glm::vec3(x, ground_y + kJointRadius - leg_drop + kSpawnHeight, 0.f);
 
   // Character's left side is +X (screen right when facing the camera).
   // Character's right side is -X.
-  AddJoint("Pelvis", -1, pelvis, true, PelvisLimits());
-  AddJoint("Torso", 0, glm::vec3(0.f, kSpine, 0.f), true, TorsoLimits());
-  AddJoint("Neck", 1, glm::vec3(0.f, kNeck, 0.f), true, NeckLimits());
-  AddJoint("Head", 2, glm::vec3(0.f, kHead, 0.f), false, Limits(0, 0, 0, 0, 0, 0));
+  // 0 root, 1 pelvis, 2 torso, 3 neck, 4 head, then the limbs.
+  AddJoint("Root", -1, root_spawn_, false, Limits(0, 0, 0, 0, 0, 0));
+  AddJoint("Pelvis", 0, glm::vec3(0.f, -kPelvisBelow, 0.f), true, PelvisLimits());
+  AddJoint("Torso", 1, glm::vec3(0.f, kSpine, 0.f), true, TorsoLimits());
+  AddJoint("Neck", 2, glm::vec3(0.f, kNeck, 0.f), true, NeckLimits());
+  AddJoint("Head", 3, glm::vec3(0.f, kHead, 0.f), false, Limits(0, 0, 0, 0, 0, 0));
 
-  AddJoint("Left shoulder", 1, left_shoulder, true, ShoulderLimits());
-  AddJoint("Left elbow", 4, upper_arm, true, ElbowLimits());
-  AddJoint("Left hand", 5, forearm, false, Limits(0, 0, 0, 0, 0, 0));
+  AddJoint("Left shoulder", 2, left_shoulder, true, ShoulderLimits());
+  AddJoint("Left elbow", 5, upper_arm, true, ElbowLimits());
+  AddJoint("Left hand", 6, forearm, false, Limits(0, 0, 0, 0, 0, 0));
 
-  AddJoint("Right shoulder", 1, right_shoulder, true, ShoulderLimits());
-  AddJoint("Right elbow", 7, upper_arm, true, ElbowLimits());
-  AddJoint("Right hand", 8, forearm, false, Limits(0, 0, 0, 0, 0, 0));
+  AddJoint("Right shoulder", 2, right_shoulder, true, ShoulderLimits());
+  AddJoint("Right elbow", 8, upper_arm, true, ElbowLimits());
+  AddJoint("Right hand", 9, forearm, false, Limits(0, 0, 0, 0, 0, 0));
 
-  AddJoint("Left hip", 0, left_hip, true, HipLimits());
-  AddJoint("Left knee", 10, thigh, true, KneeLimits());
-  AddJoint("Left foot", 11, shin, false, Limits(0, 0, 0, 0, 0, 0));
+  AddJoint("Left hip", 1, left_hip, true, HipLimits());
+  AddJoint("Left knee", 11, thigh, true, KneeLimits());
+  AddJoint("Left foot", 12, shin, false, Limits(0, 0, 0, 0, 0, 0));
 
-  AddJoint("Right hip", 0, right_hip, true, HipLimits());
-  AddJoint("Right knee", 13, thigh, true, KneeLimits());
-  AddJoint("Right foot", 14, shin, false, Limits(0, 0, 0, 0, 0, 0));
+  AddJoint("Right hip", 1, right_hip, true, HipLimits());
+  AddJoint("Right knee", 14, thigh, true, KneeLimits());
+  AddJoint("Right foot", 15, shin, false, Limits(0, 0, 0, 0, 0, 0));
 
   ShowControl("Left shoulder", "1  Left arm",
               "Torso > Left shoulder > Left elbow > Left hand");
@@ -129,7 +142,7 @@ StickFigureNode::StickFigureNode(float ground_y, float x)
   ShowControl("Right hip", "4  Right leg",
               "Pelvis > Right hip > Right knee > Right foot");
   ShowControl("Right knee", nullptr, nullptr);
-  ShowControl("Pelvis", "Body", "Pelvis");
+  ShowControl("Pelvis", "Body", "Root > Pelvis");
   ShowControl("Torso", nullptr, "Pelvis > Torso");
   ShowControl("Neck", nullptr, "Torso > Neck > Head");
 
@@ -208,6 +221,8 @@ void StickFigureNode::AddVisuals() {
   const glm::vec3 y_axis(0.f, 1.f, 0.f);
 
   for (const Joint& joint : joints_) {
+    // The root is the point gravity moves. It is not a body joint.
+    if (joint.name == "Root") continue;
     auto sphere = make_unique<SceneNode>();
     sphere->CreateComponent<ShadingComponent>(shader);
     sphere->CreateComponent<RenderingComponent>(sphere_mesh);
@@ -219,6 +234,10 @@ void StickFigureNode::AddVisuals() {
   }
 
   for (size_t i = 1; i < joints_.size(); i++) {
+    if (joints_[i - 1].name == "Root" && joints_[i].name == "Pelvis") continue;
+    // Parent index is not i - 1 for every joint. Skip the link whose
+    // parent is the invisible root, which is only the pelvis.
+    if (joints_[i].node->GetParentPtr() == joints_[0].node) continue;
     glm::vec3 offset = joints_[i].node->GetTransform().GetPosition();
     float length = glm::length(offset);
     if (length < 1e-4f) {
@@ -253,7 +272,9 @@ void StickFigureNode::ResetToTPose() {
     joints_[i].angle.rz = 0.f;
   }
   facing_camera_ = true;
-  solve_status_.clear();
+  solve_report_.valid = false;
+  velocity_y_ = 0.f;
+  joints_[FindJoint("Root")].node->GetTransform().SetPosition(root_spawn_);
   ApplyAngles();
 }
 
@@ -277,7 +298,10 @@ void StickFigureNode::ApplyAngles() {
     angle.rz = angle.rz < limit.rz_min ? limit.rz_min
                : (angle.rz > limit.rz_max ? limit.rz_max : angle.rz);
     glm::quat bend(glm::vec3(angle.rx, angle.ry, angle.rz));
-    joints_[i].node->GetTransform().SetRotation(i == 0 ? turn * bend : bend);
+    // The root stays fixed in rotation. Facing yaw lives on the pelvis,
+    // so turning the pelvis turns the torso and the legs under it.
+    bool pelvis = joints_[i].name == "Pelvis";
+    joints_[i].node->GetTransform().SetRotation(pelvis ? turn * bend : bend);
   }
 }
 
@@ -290,8 +314,44 @@ int StickFigureNode::HeldLimbNumber() const {
   return 0;
 }
 
+float StickFigureNode::FootClearance() const {
+  float lowest = 1e9f;
+  const char* feet[] = {"Left foot", "Right foot"};
+  for (const char* name : feet) {
+    int index = FindJoint(name);
+    lowest = std::min(lowest, joints_[index].node->GetTransform().GetWorldPosition().y);
+  }
+  return (lowest - kJointRadius) - ground_y_;
+}
+
+void StickFigureNode::ApplyGravity(float dt) {
+  // Positive clearance means the feet are still above the platform.
+  const float kGravity = -2200.f;
+  const float kRestSlop = 0.75f;
+  Joint& root = joints_[FindJoint("Root")];
+  glm::vec3 position = root.node->GetTransform().GetPosition();
+  float clearance = FootClearance();
+  if (clearance <= kRestSlop && velocity_y_ <= 0.f) {
+    if (clearance < 0.f) {
+      position.y -= clearance;
+      root.node->GetTransform().SetPosition(position);
+    }
+    velocity_y_ = 0.f;
+    return;
+  }
+  velocity_y_ += kGravity * dt;
+  position.y += velocity_y_ * dt;
+  root.node->GetTransform().SetPosition(position);
+  clearance = FootClearance();
+  if (clearance < 0.f) {
+    position.y -= clearance;
+    root.node->GetTransform().SetPosition(position);
+    if (velocity_y_ < 0.f) velocity_y_ = 0.f;
+  }
+}
+
 void StickFigureNode::Update(double delta_time) {
-  UNUSED(delta_time);
+  ApplyGravity(static_cast<float>(delta_time));
   int limb = HeldLimbNumber();
   if (limb == 0 || !InputManager::GetInstance().IsLeftMousePressed()) return;
   if (ImGui::GetIO().WantCaptureMouse) return;
@@ -348,19 +408,25 @@ void StickFigureNode::SolveHeldLimb(const glm::vec3& target_world) {
   chain.mid_limit = mid.limit;
   chain.hinge_axis = limb.hinge_axis;
 
+  auto started = std::chrono::steady_clock::now();
   FabrikResult solved = SolveFabrik(chain, root.angle, mid.angle, screen);
+  auto finished = std::chrono::steady_clock::now();
   root.angle = solved.root;
   mid.angle = solved.mid;
   ApplyAngles();
 
-  int pixels = static_cast<int>(solved.error + 0.5f);
-  if (solved.reachable) {
-    solve_status_ = std::string(limb.label) + " reached the click";
-  } else {
-    solve_status_ = std::string(limb.label) +
-                    " cannot reach. Closest pose is " +
-                    std::to_string(pixels) + " px away";
-  }
+  glm::vec3 end_world = end.node->GetTransform().GetWorldPosition();
+  float dx = end_world.x - target_world.x;
+  float dy = end_world.y - target_world.y;
+  solve_report_.valid = true;
+  solve_report_.limb = limb.label;
+  solve_report_.click_x = target_world.x;
+  solve_report_.click_y = target_world.y;
+  solve_report_.error = std::sqrt(dx * dx + dy * dy);
+  solve_report_.iterations = solved.iterations;
+  solve_report_.milliseconds =
+      std::chrono::duration<double, std::milli>(finished - started).count();
+  solve_report_.reachable = solve_report_.error <= 1.5f;
 }
 
 const std::string& StickFigureNode::GetControlName(size_t index) const {
