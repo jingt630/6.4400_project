@@ -4,6 +4,7 @@
 #include "gloo/Application.hpp"
 
 namespace GLOO {
+class OrthoCameraNode;
 class PlatformNode;
 class StickFigureNode;
 
@@ -16,6 +17,7 @@ class ProjectApp : public Application {
   void DrawGUI() override;
 
  private:
+  OrthoCameraNode* camera_;
   StickFigureNode* figure_;
   PlatformNode* platform_;
 };

@@ -10,9 +10,17 @@ class OrthoCameraNode : public SceneNode {
  public:
   OrthoCameraNode();
   void Update(double delta_time) override;
+  // Eases so world_x sits at the middle of the window. Screen x is
+  // world x minus the value GetOriginX returns.
+  void Follow(float world_x, float dt);
+  float GetOriginX() const {
+    return origin_x_;
+  }
 
  private:
   void UpdateProjection();
+  float origin_x_;
+  bool placed_;
 };
 }  // namespace GLOO
 
