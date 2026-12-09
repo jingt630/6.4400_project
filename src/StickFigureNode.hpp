@@ -64,6 +64,8 @@ class StickFigureNode : public SceneNode {
     const char* hierarchy;
     const char* axis_label[3];
     bool control;
+    // Share of body mass on the segment that ends at this joint.
+    float mass;
   };
 
   void AddJoint(const std::string& name, int parent, const glm::vec3& offset,
@@ -75,17 +77,29 @@ class StickFigureNode : public SceneNode {
                 const char* z);
   int FindJoint(const std::string& name) const;
   void SolveHeldLimb(const glm::vec3& target_world);
-  void ApplyGravity(float dt);
-  // How far the lowest foot bottom sits above ground_y_. Negative if sunk.
-  float FootClearance() const;
+  void AssignMasses();
+  void ApplyPhysics(float dt);
+  glm::vec3 ComputeCOM() const;
+  float TotalMass() const;
+  float InertiaAbout(const glm::vec3& pivot, const glm::vec3& axis) const;
+  glm::vec3 SegmentPoint(size_t index) const;
+  void UpdateComMarker();
+  // Moves the rigid skeleton so its center of mass sits at com_target.
+  // Joint angles stay fixed. Only the root translation and the rigid pitch change.
+  void PlaceRigidBody(const glm::vec3& com_target);
 
   std::vector<Joint> joints_;
   std::vector<size_t> controls_;
   bool facing_camera_;
   SolveReport solve_report_;
   float ground_y_;
-  float velocity_y_;
+  // Linear velocity of the center of mass. The posed skeleton moves as one body.
+  glm::vec3 velocity_;
   glm::vec3 root_spawn_;
+  // Rigid pitch about the character's local X, separate from the pelvis slider.
+  float physics_pitch_;
+  float pitch_velocity_;
+  SceneNode* com_marker_;
 };
 }  // namespace GLOO
 

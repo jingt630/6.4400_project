@@ -74,7 +74,10 @@ StickFigureNode::StickFigureNode(float ground_y, float x)
       facing_camera_(true),
       solve_report_(),
       ground_y_(ground_y),
-      velocity_y_(0.f) {
+      velocity_(0.f),
+      physics_pitch_(0.f),
+      pitch_velocity_(0.f),
+      com_marker_(nullptr) {
   const float kSpine = 125.f;
   const float kNeck = 42.f;
   const float kHead = 34.f;
@@ -158,8 +161,10 @@ StickFigureNode::StickFigureNode(float ground_y, float x)
   NameAxes("Torso", "x bend", "y turn", "z lean");
   NameAxes("Neck", "x nod", "y turn", "z tilt");
 
+  AssignMasses();
   AddVisuals();
   ApplyAngles();
+  UpdateComMarker();
 }
 
 void StickFigureNode::AddJoint(const std::string& name, int parent,
@@ -178,6 +183,7 @@ void StickFigureNode::AddJoint(const std::string& name, int parent,
   joint.axis_label[1] = "y";
   joint.axis_label[2] = "z";
   joint.control = control;
+  joint.mass = 0.f;
   if (parent < 0) {
     AddChild(std::move(node));
   } else {
@@ -209,11 +215,45 @@ int StickFigureNode::FindJoint(const std::string& name) const {
   return -1;
 }
 
+void StickFigureNode::AssignMasses() {
+  // Shares of body mass. The number lives on the segment that ends at the
+  // joint, spread along that bone, not piled on the sphere.
+  auto set = [this](const char* name, float mass) {
+    joints_[FindJoint(name)].mass = mass;
+  };
+  set("Pelvis", 0.14f);
+  set("Torso", 0.34f);
+  set("Neck", 0.02f);
+  set("Head", 0.07f);
+  set("Left shoulder", 0.01f);
+  set("Right shoulder", 0.01f);
+  set("Left elbow", 0.028f);
+  set("Right elbow", 0.028f);
+  set("Left hand", 0.016f);
+  set("Right hand", 0.016f);
+  set("Left hip", 0.02f);
+  set("Right hip", 0.02f);
+  set("Left knee", 0.09f);
+  set("Right knee", 0.09f);
+  set("Left foot", 0.046f);
+  set("Right foot", 0.046f);
+}
+
 void StickFigureNode::AddVisuals() {
   auto shader = std::make_shared<PhongShader>();
-  auto material = std::make_shared<Material>(glm::vec3(0.62f, 0.08f, 0.16f),
-                                             glm::vec3(0.62f, 0.08f, 0.16f),
-                                             glm::vec3(0.25f), 20.f);
+  float max_mass = 0.f;
+  for (const Joint& joint : joints_) {
+    if (joint.mass > max_mass) max_mass = joint.mass;
+  }
+  auto mass_material = [max_mass](float mass) {
+    float t = max_mass > 0.f ? mass / max_mass : 0.f;
+    if (t < 0.f) t = 0.f;
+    if (t > 1.f) t = 1.f;
+    // Light gold is a light segment. Deep red is a heavy one.
+    glm::vec3 color = glm::mix(glm::vec3(0.96f, 0.90f, 0.55f),
+                               glm::vec3(0.42f, 0.02f, 0.05f), t);
+    return std::make_shared<Material>(color, color, glm::vec3(0.18f), 16.f);
+  };
   std::shared_ptr<VertexObject> sphere_mesh =
       PrimitiveFactory::CreateSphere(kJointRadius, 20, 16);
   std::shared_ptr<VertexObject> cylinder_mesh =
@@ -226,7 +266,7 @@ void StickFigureNode::AddVisuals() {
     auto sphere = make_unique<SceneNode>();
     sphere->CreateComponent<ShadingComponent>(shader);
     sphere->CreateComponent<RenderingComponent>(sphere_mesh);
-    sphere->CreateComponent<MaterialComponent>(material);
+    sphere->CreateComponent<MaterialComponent>(mass_material(joint.mass));
     if (joint.name == "Head") {
       sphere->GetTransform().SetScale(glm::vec3(kHeadScale));
     }
@@ -247,7 +287,7 @@ void StickFigureNode::AddVisuals() {
     auto bone = make_unique<SceneNode>();
     bone->CreateComponent<ShadingComponent>(shader);
     bone->CreateComponent<RenderingComponent>(cylinder_mesh);
-    bone->CreateComponent<MaterialComponent>(material);
+    bone->CreateComponent<MaterialComponent>(mass_material(joints_[i].mass));
 
     glm::vec3 direction = offset / length;
     glm::vec3 axis = glm::cross(y_axis, direction);
@@ -263,6 +303,19 @@ void StickFigureNode::AddVisuals() {
     bone->GetTransform().SetScale(glm::vec3(1.f, length, 1.f));
     joints_[i].node->GetParentPtr()->AddChild(std::move(bone));
   }
+
+  // The center of mass is drawn apart from the weight colors so the two
+  // stay readable. It is updated from the segment masses each frame.
+  auto marker = make_unique<SceneNode>();
+  auto marker_color = std::make_shared<Material>(glm::vec3(0.95f, 0.95f, 1.f),
+                                                 glm::vec3(0.95f, 0.95f, 1.f),
+                                                 glm::vec3(0.2f), 12.f);
+  marker->CreateComponent<ShadingComponent>(shader);
+  marker->CreateComponent<RenderingComponent>(
+      PrimitiveFactory::CreateSphere(8.f, 14, 10));
+  marker->CreateComponent<MaterialComponent>(marker_color);
+  com_marker_ = marker.get();
+  AddChild(std::move(marker));
 }
 
 void StickFigureNode::ResetToTPose() {
@@ -273,9 +326,12 @@ void StickFigureNode::ResetToTPose() {
   }
   facing_camera_ = true;
   solve_report_.valid = false;
-  velocity_y_ = 0.f;
+  velocity_ = glm::vec3(0.f);
+  physics_pitch_ = 0.f;
+  pitch_velocity_ = 0.f;
   joints_[FindJoint("Root")].node->GetTransform().SetPosition(root_spawn_);
   ApplyAngles();
+  UpdateComMarker();
 }
 
 void StickFigureNode::SetFacingCamera(bool facing_camera) {
@@ -298,10 +354,13 @@ void StickFigureNode::ApplyAngles() {
     angle.rz = angle.rz < limit.rz_min ? limit.rz_min
                : (angle.rz > limit.rz_max ? limit.rz_max : angle.rz);
     glm::quat bend(glm::vec3(angle.rx, angle.ry, angle.rz));
-    // The root stays fixed in rotation. Facing yaw lives on the pelvis,
-    // so turning the pelvis turns the torso and the legs under it.
+    // The root stays fixed in rotation. Facing yaw lives on the pelvis.
+    // physics_pitch_ is the extra forward tip from the body weight, about
+    // the character's local X, which is the sagittal hinge.
     bool pelvis = joints_[i].name == "Pelvis";
-    joints_[i].node->GetTransform().SetRotation(pelvis ? turn * bend : bend);
+    glm::quat pitch = glm::angleAxis(physics_pitch_, glm::vec3(1.f, 0.f, 0.f));
+    joints_[i].node->GetTransform().SetRotation(pelvis ? turn * pitch * bend
+                                                       : bend);
   }
 }
 
@@ -314,44 +373,172 @@ int StickFigureNode::HeldLimbNumber() const {
   return 0;
 }
 
-float StickFigureNode::FootClearance() const {
-  float lowest = 1e9f;
-  const char* feet[] = {"Left foot", "Right foot"};
-  for (const char* name : feet) {
-    int index = FindJoint(name);
-    lowest = std::min(lowest, joints_[index].node->GetTransform().GetWorldPosition().y);
-  }
-  return (lowest - kJointRadius) - ground_y_;
+glm::vec3 StickFigureNode::SegmentPoint(size_t index) const {
+  const Joint& joint = joints_[index];
+  glm::vec3 here = joint.node->GetTransform().GetWorldPosition();
+  // Pelvis mass sits in the pelvis. The link up to the invisible root is
+  // not a body segment.
+  if (joint.name == "Pelvis") return here;
+  const SceneNode* parent = joint.node->GetParentPtr();
+  if (parent == nullptr) return here;
+  glm::vec3 above = parent->GetTransform().GetWorldPosition();
+  return 0.5f * (here + above);
 }
 
-void StickFigureNode::ApplyGravity(float dt) {
-  // Positive clearance means the feet are still above the platform.
-  const float kGravity = -2200.f;
-  const float kRestSlop = 0.75f;
+float StickFigureNode::TotalMass() const {
+  float sum = 0.f;
+  for (const Joint& joint : joints_) sum += joint.mass;
+  return sum;
+}
+
+glm::vec3 StickFigureNode::ComputeCOM() const {
+  glm::vec3 weighted(0.f);
+  float sum = 0.f;
+  for (size_t i = 0; i < joints_.size(); ++i) {
+    if (joints_[i].mass <= 0.f) continue;
+    weighted += joints_[i].mass * SegmentPoint(i);
+    sum += joints_[i].mass;
+  }
+  if (sum <= 0.f) return glm::vec3(0.f);
+  return weighted / sum;
+}
+
+float StickFigureNode::InertiaAbout(const glm::vec3& pivot,
+                                   const glm::vec3& axis) const {
+  float inertia = 0.f;
+  for (size_t i = 0; i < joints_.size(); ++i) {
+    if (joints_[i].mass <= 0.f) continue;
+    glm::vec3 rel = SegmentPoint(i) - pivot;
+    rel -= axis * glm::dot(rel, axis);
+    inertia += joints_[i].mass * glm::dot(rel, rel);
+  }
+  return inertia;
+}
+
+void StickFigureNode::UpdateComMarker() {
+  if (com_marker_ == nullptr) return;
+  com_marker_->GetTransform().SetPosition(ComputeCOM());
+}
+
+void StickFigureNode::PlaceRigidBody(const glm::vec3& com_target) {
+  ApplyAngles();
   Joint& root = joints_[FindJoint("Root")];
   glm::vec3 position = root.node->GetTransform().GetPosition();
-  float clearance = FootClearance();
-  if (clearance <= kRestSlop && velocity_y_ <= 0.f) {
-    if (clearance < 0.f) {
-      position.y -= clearance;
-      root.node->GetTransform().SetPosition(position);
-    }
-    velocity_y_ = 0.f;
+  root.node->GetTransform().SetPosition(position + (com_target - ComputeCOM()));
+}
+
+void StickFigureNode::ApplyPhysics(float dt) {
+  // The posed skeleton is one rigid body: joint angles stay put, and the
+  // body only translates and pitches. The platform is a fixed rigid slab.
+  // A hit against it removes the inward speed and damps the rest, so a
+  // landing loses energy and comes to rest instead of bouncing.
+  const float kGravity = 2200.f;
+  const float kRestitution = 0.f;
+  const float kFriction = 0.85f;
+  const float kPlatformLeft = 40.f;
+  const float kPlatformRight = 1400.f;
+  const glm::vec3 kNormal(0.f, 1.f, 0.f);
+
+  glm::vec3 forward =
+      facing_camera_ ? glm::vec3(0.f, 0.f, 1.f) : glm::vec3(1.f, 0.f, 0.f);
+  glm::vec3 axis =
+      glm::normalize(glm::cross(glm::vec3(0.f, 1.f, 0.f), forward));
+
+  float mass = TotalMass();
+  if (mass < 1e-4f) return;
+  glm::vec3 com = ComputeCOM();
+  float inertia = InertiaAbout(com, axis);
+  if (inertia < 1.f) inertia = 1.f;
+
+  velocity_ += glm::vec3(0.f, -kGravity, 0.f) * dt;
+  com += velocity_ * dt;
+  physics_pitch_ += pitch_velocity_ * dt;
+  PlaceRigidBody(com);
+
+  struct Contact {
+    glm::vec3 point;
+    float penetration;
+  };
+  Contact contacts[48];
+  int contact_count = 0;
+  auto consider = [&](const glm::vec3& center, float radius) {
+    if (center.x < kPlatformLeft || center.x > kPlatformRight) return;
+    float penetration = ground_y_ - (center.y - radius);
+    if (penetration <= 0.f || contact_count >= 48) return;
+    contacts[contact_count].point = glm::vec3(center.x, ground_y_, center.z);
+    contacts[contact_count].penetration = penetration;
+    contact_count += 1;
+  };
+  for (size_t i = 0; i < joints_.size(); ++i) {
+    if (joints_[i].name == "Root") continue;
+    float radius = joints_[i].name == "Head" ? kJointRadius * kHeadScale
+                                             : kJointRadius;
+    glm::vec3 center = joints_[i].node->GetTransform().GetWorldPosition();
+    consider(center, radius);
+    if (joints_[i].name == "Pelvis") continue;
+    consider(SegmentPoint(i), kBoneRadius);
+  }
+
+  float deepest = 0.f;
+  for (int i = 0; i < contact_count; ++i) {
+    if (contacts[i].penetration > deepest) deepest = contacts[i].penetration;
+  }
+  if (deepest > 0.f) {
+    // A flat floor is cleared by lifting the whole rigid body.
+    com = ComputeCOM();
+    com.y += deepest;
+    PlaceRigidBody(com);
+    for (int i = 0; i < contact_count; ++i) contacts[i].penetration = 0.f;
+  }
+
+  if (contact_count == 0) {
+    UpdateComMarker();
     return;
   }
-  velocity_y_ += kGravity * dt;
-  position.y += velocity_y_ * dt;
-  root.node->GetTransform().SetPosition(position);
-  clearance = FootClearance();
-  if (clearance < 0.f) {
-    position.y -= clearance;
-    root.node->GetTransform().SetPosition(position);
-    if (velocity_y_ < 0.f) velocity_y_ = 0.f;
+
+  com = ComputeCOM();
+  auto point_velocity = [&](const glm::vec3& point) {
+    return velocity_ + pitch_velocity_ * glm::cross(axis, point - com);
+  };
+  for (int iteration = 0; iteration < 8; ++iteration) {
+    for (int i = 0; i < contact_count; ++i) {
+      glm::vec3 r = contacts[i].point - com;
+      float vn = glm::dot(point_velocity(contacts[i].point), kNormal);
+      float rn = glm::dot(glm::cross(r, kNormal), axis);
+      float denom = 1.f / mass + (rn * rn) / inertia;
+      // e = 0: the inward speed is removed, not reflected.
+      float jn = -(1.f + kRestitution) * vn / denom;
+      if (jn < 0.f) jn = 0.f;
+      velocity_ += (jn * kNormal) / mass;
+      pitch_velocity_ += (jn * rn) / inertia;
+
+      glm::vec3 tangent =
+          point_velocity(contacts[i].point) -
+          kNormal * glm::dot(point_velocity(contacts[i].point), kNormal);
+      float slip = glm::length(tangent);
+      if (slip < 1e-3f || jn <= 0.f) continue;
+      glm::vec3 t = tangent / slip;
+      float rt = glm::dot(glm::cross(r, t), axis);
+      float denom_t = 1.f / mass + (rt * rt) / inertia;
+      float jt = -slip / denom_t;
+      float limit = kFriction * jn;
+      if (jt < -limit) jt = -limit;
+      if (jt > limit) jt = limit;
+      velocity_ += (jt * t) / mass;
+      pitch_velocity_ += (jt * rt) / inertia;
+    }
   }
+
+  // Any contact bleeds the remaining slide and spin so the landing settles.
+  velocity_.x *= 0.8f;
+  velocity_.z *= 0.8f;
+  pitch_velocity_ *= 0.72f;
+  if (std::fabs(velocity_.y) < 40.f) velocity_.y = 0.f;
+  UpdateComMarker();
 }
 
 void StickFigureNode::Update(double delta_time) {
-  ApplyGravity(static_cast<float>(delta_time));
+  ApplyPhysics(static_cast<float>(delta_time));
   int limb = HeldLimbNumber();
   if (limb == 0 || !InputManager::GetInstance().IsLeftMousePressed()) return;
   if (ImGui::GetIO().WantCaptureMouse) return;

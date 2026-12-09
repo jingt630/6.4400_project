@@ -57,6 +57,7 @@ void ProjectApp::DrawGUI() {
 
   bool modified = false;
   ImGui::Begin("Control Panel");
+  ImGui::TextWrapped("Darker red segments are heavier. The white ball is the center of mass.");
   ImGui::Text("Standing pose");
   if (ImGui::RadioButton("Facing camera", figure_->IsFacingCamera())) {
     figure_->SetFacingCamera(true);
