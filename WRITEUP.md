@@ -1,6 +1,6 @@
 # A Click-Controlled Stick Figure Using Constrained FABRIK
 
-Jing Tan and [Partner Name]
+Jing Tan
 
 ## 1. Problem and motivation
 
